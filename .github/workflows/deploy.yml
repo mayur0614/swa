@@ -1,0 +1,41 @@
+name: deploy
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      - run: mvn -B test
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          username: mayurkkwieer
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        if: github.event_name == 'push'
+        with:
+          context: .
+          push: true
+          tags: mayurkkwieer/swa-backend:${{ github.sha }}
+      - uses: appleboy/ssh-action@v1
+        if: github.event_name == 'push'
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -e
+            cd ~/github
+            export BACKEND_IMAGE=mayurkkwieer/swa-backend:${{ github.sha }}
+            docker compose -p swa-v2 -f docker-compose.deploy.yml -f caddy.yml pull backend
+            docker compose -p swa-v2 -f docker-compose.deploy.yml -f caddy.yml up -d
