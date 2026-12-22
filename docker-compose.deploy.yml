@@ -1,0 +1,34 @@
+name: swa-deploy
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: swa
+      POSTGRES_USER: swa_app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U swa_app -d swa"]
+      interval: 5s
+      retries: 20
+  backend:
+    image: ${BACKEND_IMAGE:-mayurkkwieer/swa-backend:2.1}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/swa?options=-c%20timezone=Asia/Kolkata
+      SPRING_DATASOURCE_USERNAME: swa_app
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      SERVER_PORT: 8080
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
+    ports:
+      - "8081:8080"
+volumes:
+  data:
