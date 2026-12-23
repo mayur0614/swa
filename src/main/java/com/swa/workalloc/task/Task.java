@@ -32,4 +32,10 @@ public class Task {
     private TaskStatus status;
 
     private Long createdBy;
+
+    private String description;
+    private Long facultyId;
+    private java.time.Instant startAt;
+    private java.time.Instant dueAt;
+    private java.time.Instant createdAt;
 }

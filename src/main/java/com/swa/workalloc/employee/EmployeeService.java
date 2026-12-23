@@ -26,15 +26,18 @@ public class EmployeeService {
     private final WorkQueueRepository workQueue;
     private final PasswordEncoder passwordEncoder;
     private final QueueService queueService;
+    private final com.swa.workalloc.allocation.AllocationService allocationService;
 
     public EmployeeService(EmployeeRepository employees, LoginAccountRepository accounts,
                             WorkQueueRepository workQueue, PasswordEncoder passwordEncoder,
-                            QueueService queueService) {
+                            QueueService queueService,
+                            com.swa.workalloc.allocation.AllocationService allocationService) {
         this.employees = employees;
         this.accounts = accounts;
         this.workQueue = workQueue;
         this.passwordEncoder = passwordEncoder;
         this.queueService = queueService;
+        this.allocationService = allocationService;
     }
 
     @Transactional
@@ -56,11 +59,15 @@ public class EmployeeService {
         employee.setAccountId(account.getId());
         employee.setFullName(req.fullName().trim());
         employee.setDateOfBirth(req.dateOfBirth());
+        requireSomeWorkType(req.canHeavy(), req.canLight());
+        employee.setCanHeavy(req.canHeavy());
+        employee.setCanLight(req.canLight());
         employee.setAvailability(Availability.AVAILABLE);
         employee.setWorkState(WorkState.FREE);
         employee = employees.save(employee);
 
         queueService.addToTail(employee.getId(), organizationId);
+        allocationService.assignPendingTasks(organizationId);
 
         return toResponse(employee, account, workQueue.findByEmployeeId(employee.getId()).orElse(null));
     }
@@ -99,7 +106,13 @@ public class EmployeeService {
         Employee employee = findEmployee(organizationId, employeeId);
         employee.setFullName(req.fullName().trim());
         employee.setDateOfBirth(req.dateOfBirth());
+        boolean heavy = req.canHeavy() != null ? req.canHeavy() : employee.isCanHeavy();
+        boolean light = req.canLight() != null ? req.canLight() : employee.isCanLight();
+        requireSomeWorkType(heavy, light);
+        employee.setCanHeavy(heavy);
+        employee.setCanLight(light);
         employee = employees.save(employee);
+        allocationService.assignPendingTasks(organizationId);
         LoginAccount account = findAccount(employee);
         return toResponse(employee, account, workQueue.findByEmployeeId(employeeId).orElse(null));
     }
@@ -115,6 +128,7 @@ public class EmployeeService {
         account.setStatus(AccountStatus.DISABLED);
         accounts.save(account);
         queueService.removeFromQueue(employeeId);
+        allocationService.withdrawUnanswered(organizationId, employeeId);
     }
 
     @Transactional(readOnly = true)
@@ -133,6 +147,12 @@ public class EmployeeService {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Not found."));
     }
 
+    private void requireSomeWorkType(boolean heavy, boolean light) {
+        if (!heavy && !light) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Allow at least one of heavy or light work.");
+        }
+    }
+
     private EmployeeResponse toResponse(Employee e, LoginAccount account, WorkQueue queueRow) {
         boolean active = account != null && account.getStatus() == AccountStatus.ACTIVE;
         return new EmployeeResponse(
@@ -143,6 +163,8 @@ public class EmployeeService {
                 e.getAvailability(),
                 e.getWorkState(),
                 queueRow != null ? queueRow.getPosition() : null,
-                active);
+                active,
+                e.isCanHeavy(),
+                e.isCanLight());
     }
 }

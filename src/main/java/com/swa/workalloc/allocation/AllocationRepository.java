@@ -7,11 +7,13 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 public interface AllocationRepository extends JpaRepository<Allocation, Long>, JpaSpecificationExecutor<Allocation> {
 
-    Optional<Allocation> findByTaskId(Long taskId);
+    Optional<Allocation> findByTaskIdAndRejectedAtIsNull(Long taskId);
+
+    boolean existsByTaskIdAndEmployeeIdAndRejectedAtIsNotNull(Long taskId, Long employeeId);
 
     List<Allocation> findByTaskIdIn(List<Long> taskIds);
 
     List<Allocation> findByEmployeeIdAndCompletedAtIsNotNullOrderByCompletedAtDesc(Long employeeId);
 
-    Optional<Allocation> findFirstByEmployeeIdAndCompletedAtIsNull(Long employeeId);
+    Optional<Allocation> findFirstByEmployeeIdAndCompletedAtIsNullAndRejectedAtIsNull(Long employeeId);
 }

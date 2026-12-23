@@ -41,6 +41,12 @@ public class TaskAdminController {
         return taskService.list(CurrentUser.get().organizationId(), status);
     }
 
+    @PutMapping("/{id}/assign")
+    @Operation(summary = "Give a not-yet-accepted task to a chosen employee")
+    public TaskResponse assign(@PathVariable Long id, @Valid @RequestBody TaskAssignRequest request) {
+        return taskService.assign(CurrentUser.get().organizationId(), id, request.employeeId());
+    }
+
     @PutMapping("/{id}/complete")
     @Operation(summary = "Force-complete a task, whoever it was assigned to")
     public TaskResponse forceComplete(@PathVariable Long id) {

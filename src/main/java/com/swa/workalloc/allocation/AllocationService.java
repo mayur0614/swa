@@ -1,5 +1,7 @@
 package com.swa.workalloc.allocation;
 
+import com.swa.workalloc.account.AccountStatus;
+import com.swa.workalloc.account.LoginAccountRepository;
 import com.swa.workalloc.common.ApiException;
 import com.swa.workalloc.employee.Availability;
 import com.swa.workalloc.employee.Employee;
@@ -12,23 +14,14 @@ import com.swa.workalloc.task.TaskRepository;
 import com.swa.workalloc.task.TaskStatus;
 import com.swa.workalloc.task.WorkType;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.Period;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * The allocation engine (M6). Runs whenever a task is created, a task is completed, or an
- * employee returns from leave - always inside one transaction that holds the organization's
- * lock for its whole length, so two requests for the same organization can never pick the
- * same free person (see {@link OrganizationRepository#lockById}).
- *
- * <p>Age rule: each organization has one {@code ageThreshold} (default 40). A HEAVY task can
- * only go to someone whose age is at or under the threshold; a LIGHT task can only go to
- * someone strictly over it. The two pools never overlap, which is what lets the engine skip an
- * unsuitable front-of-queue person without ever reshuffling anyone's place in line.
+ * All task state changes. Every public method locks the organization first, so two requests
+ * cannot give work to the same employee.
  */
 @Service
 public class AllocationService {
@@ -39,128 +32,211 @@ public class AllocationService {
     private final TaskRepository tasks;
     private final AllocationRepository allocations;
     private final QueueService queueService;
+    private final LoginAccountRepository accounts;
 
     public AllocationService(OrganizationRepository organizations, WorkQueueRepository workQueue,
-                              EmployeeRepository employees, TaskRepository tasks,
-                              AllocationRepository allocations, QueueService queueService) {
+                             EmployeeRepository employees, TaskRepository tasks, AllocationRepository allocations,
+                             QueueService queueService, LoginAccountRepository accounts) {
         this.organizations = organizations;
         this.workQueue = workQueue;
         this.employees = employees;
         this.tasks = tasks;
         this.allocations = allocations;
         this.queueService = queueService;
+        this.accounts = accounts;
     }
 
-    /** Creates the task as PENDING, then immediately tries to hand it to someone. */
+    /** Saves a new task and offers it to the chosen employee, or to the next suitable one in the queue. */
     @Transactional
-    public TaskAllocationOutcome createAndAllocate(Long organizationId, String title, WorkType workType,
-                                                    Long createdBy) {
-        Organization org = lockOrganization(organizationId);
-
-        Task task = new Task();
-        task.setOrganizationId(organizationId);
-        task.setTitle(title);
-        task.setWorkType(workType);
+    public Task createAndAllocate(Task task, Long employeeId) {
+        Organization org = lock(task.getOrganizationId());
         task.setStatus(TaskStatus.PENDING);
-        task.setCreatedBy(createdBy);
+        task.setCreatedAt(Instant.now());
         task = tasks.save(task);
-
-        Employee assigned = tryAssign(task, org);
-        return new TaskAllocationOutcome(task, assigned);
-    }
-
-    /**
-     * Re-tries every PENDING task, oldest first. Called after a task finishes (frees its
-     * person) and after an employee returns from leave.
-     */
-    @Transactional
-    public void assignPendingTasks(Long organizationId) {
-        Organization org = lockOrganization(organizationId);
-        List<Task> pending = tasks.findByOrganizationIdAndStatusOrderByIdAsc(organizationId, TaskStatus.PENDING);
-        for (Task task : pending) {
+        if (employeeId == null) {
             tryAssign(task, org);
-        }
-    }
-
-    /**
-     * Completes a task that is currently IN_PROGRESS: frees its person, sends them to the
-     * back of the queue, and immediately tries to hand out waiting work. Used by both the
-     * admin force-complete path and the user's own "mark completed" path - callers are
-     * responsible for checking the caller is allowed to complete this particular task.
-     */
-    @Transactional
-    public Task completeTask(Task task) {
-        Organization org = lockOrganization(task.getOrganizationId());
-
-        if (task.getStatus() == TaskStatus.COMPLETED) {
-            throw new ApiException(HttpStatus.CONFLICT, "This task is already completed.");
-        }
-        if (task.getStatus() == TaskStatus.PENDING) {
-            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "This task has not been assigned yet.");
-        }
-
-        Allocation allocation = allocations.findByTaskId(task.getId())
-                .orElseThrow(() -> new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
-                        "This task has no allocation record."));
-        allocation.setCompletedAt(Instant.now());
-        allocations.save(allocation);
-
-        task.setStatus(TaskStatus.COMPLETED);
-        tasks.save(task);
-
-        Employee employee = employees.findById(allocation.getEmployeeId())
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Not found."));
-        employee.setWorkState(WorkState.FREE);
-        employees.save(employee);
-        queueService.moveToTail(employee.getId(), org.getId());
-
-        List<Task> pending = tasks.findByOrganizationIdAndStatusOrderByIdAsc(org.getId(), TaskStatus.PENDING);
-        for (Task waiting : pending) {
-            tryAssign(waiting, org);
+        } else {
+            give(task, suitableEmployee(org.getId(), employeeId, task.getWorkType()));
         }
         return task;
     }
 
-    private Organization lockOrganization(Long organizationId) {
+    /** Admin picks (or changes) the employee of a task that has not been accepted yet. */
+    @Transactional
+    public Task assignTo(Long organizationId, Long taskId, Long employeeId) {
+        lock(organizationId);
+        Task task = findTask(organizationId, taskId);
+        if (task.getStatus() != TaskStatus.PENDING && task.getStatus() != TaskStatus.ASSIGNED) {
+            throw new ApiException(HttpStatus.CONFLICT, "Only a task that is not yet accepted can be reassigned.");
+        }
+        Allocation current = allocations.findByTaskIdAndRejectedAtIsNull(taskId).orElse(null);
+        if (current != null && current.getEmployeeId().equals(employeeId)) {
+            throw new ApiException(HttpStatus.CONFLICT, "This employee already has this task.");
+        }
+        Employee next = suitableEmployee(organizationId, employeeId, task.getWorkType());
+        if (current != null) {
+            withdraw(current, task);
+        }
+        give(task, next);
+        assignAllPending(organizationId);
+        return task;
+    }
+
+    @Transactional
+    public Task accept(Long organizationId, Long employeeId, Long taskId) {
+        lock(organizationId);
+        Task task = findTask(organizationId, taskId);
+        Allocation allocation = offerFor(task, employeeId);
+        allocation.setAcceptedAt(Instant.now());
+        task.setStatus(TaskStatus.IN_PROGRESS);
+        return task;
+    }
+
+    /** The task goes to the next suitable employee who has not rejected it. */
+    @Transactional
+    public Task reject(Long organizationId, Long employeeId, Long taskId, String reason) {
+        lock(organizationId);
+        Task task = findTask(organizationId, taskId);
+        Allocation allocation = offerFor(task, employeeId);
+        allocation.setRejectedAt(Instant.now());
+        allocation.setRejectReason(reason);
+        allocations.saveAndFlush(allocation);
+        task.setStatus(TaskStatus.PENDING);
+        free(employeeId);
+        queueService.moveToTail(employeeId, organizationId);
+        assignAllPending(organizationId);
+        return task;
+    }
+
+    /** employeeId is null when an admin completes the task on behalf of the employee. */
+    @Transactional
+    public Task complete(Long organizationId, Long taskId, Long employeeId) {
+        lock(organizationId);
+        Task task = findTask(organizationId, taskId);
+        if (task.getStatus() == TaskStatus.COMPLETED) {
+            throw new ApiException(HttpStatus.CONFLICT, "This task is already completed.");
+        }
+        Allocation allocation = allocations.findByTaskIdAndRejectedAtIsNull(taskId)
+                .orElseThrow(() -> new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
+                        "This task has not been assigned yet."));
+        if (employeeId != null) {
+            if (!allocation.getEmployeeId().equals(employeeId)) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "You are not allowed to do this.");
+            }
+            if (task.getStatus() != TaskStatus.IN_PROGRESS) {
+                throw new ApiException(HttpStatus.CONFLICT, "Accept the task before completing it.");
+            }
+        }
+        allocation.setCompletedAt(Instant.now());
+        task.setStatus(TaskStatus.COMPLETED);
+        free(allocation.getEmployeeId());
+        queueService.moveToTail(allocation.getEmployeeId(), organizationId);
+        assignAllPending(organizationId);
+        return task;
+    }
+
+    /** Takes back an unanswered task from an employee who is being deactivated. */
+    @Transactional
+    public void withdrawUnanswered(Long organizationId, Long employeeId) {
+        lock(organizationId);
+        allocations.findFirstByEmployeeIdAndCompletedAtIsNullAndRejectedAtIsNull(employeeId)
+                .filter(a -> a.getAcceptedAt() == null)
+                .ifPresent(a -> {
+                    withdraw(a, findTask(organizationId, a.getTaskId()));
+                    assignAllPending(organizationId);
+                });
+    }
+
+    @Transactional
+    public void assignPendingTasks(Long organizationId) {
+        lock(organizationId);
+        assignAllPending(organizationId);
+    }
+
+    private void assignAllPending(Long organizationId) {
+        Organization org = lock(organizationId);
+        for (Task task : tasks.findByOrganizationIdAndStatusOrderByIdAsc(organizationId, TaskStatus.PENDING)) {
+            tryAssign(task, org);
+        }
+    }
+
+    private void tryAssign(Task task, Organization org) {
+        for (WorkQueue place : workQueue.findByOrganizationIdOrderByPositionAsc(org.getId())) {
+            Employee candidate = employees.findById(place.getEmployeeId()).orElse(null);
+            if (candidate == null
+                    || candidate.getAvailability() != Availability.AVAILABLE
+                    || candidate.getWorkState() != WorkState.FREE
+                    || !canDo(candidate, task.getWorkType())
+                    || allocations.existsByTaskIdAndEmployeeIdAndRejectedAtIsNotNull(task.getId(), candidate.getId())) {
+                continue;
+            }
+            give(task, candidate);
+            return;
+        }
+        // nobody free and suitable right now: the task stays PENDING
+    }
+
+    private Employee suitableEmployee(Long organizationId, Long employeeId, WorkType workType) {
+        Employee employee = employees.findByIdAndOrganizationId(employeeId, organizationId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Employee not found."));
+        boolean active = accounts.findById(employee.getAccountId())
+                .map(a -> a.getStatus() == AccountStatus.ACTIVE).orElse(false);
+        if (!active || employee.getAvailability() != Availability.AVAILABLE
+                || employee.getWorkState() != WorkState.FREE) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "This employee is not free right now.");
+        }
+        if (!canDo(employee, workType)) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "This employee is not set up for " + workType + " work.");
+        }
+        return employee;
+    }
+
+    private void give(Task task, Employee employee) {
+        employee.setWorkState(WorkState.BUSY);
+        employees.save(employee);
+        task.setStatus(TaskStatus.ASSIGNED);
+        tasks.save(task);
+        Allocation allocation = new Allocation();
+        allocation.setOrganizationId(task.getOrganizationId());
+        allocation.setTaskId(task.getId());
+        allocation.setEmployeeId(employee.getId());
+        allocation.setAllocatedAt(Instant.now());
+        allocations.save(allocation);
+    }
+
+    private void withdraw(Allocation allocation, Task task) {
+        allocations.delete(allocation);
+        allocations.flush(); // free the unique slot before a new row is inserted
+        task.setStatus(TaskStatus.PENDING);
+        free(allocation.getEmployeeId());
+    }
+
+    private Allocation offerFor(Task task, Long employeeId) {
+        Allocation allocation = allocations.findByTaskIdAndRejectedAtIsNull(task.getId())
+                .filter(a -> a.getEmployeeId().equals(employeeId))
+                .orElseThrow(() -> new ApiException(HttpStatus.FORBIDDEN, "This task is not assigned to you."));
+        if (task.getStatus() != TaskStatus.ASSIGNED) {
+            throw new ApiException(HttpStatus.CONFLICT, "You have already responded to this task.");
+        }
+        return allocation;
+    }
+
+    private void free(Long employeeId) {
+        employees.findById(employeeId).ifPresent(e -> e.setWorkState(WorkState.FREE));
+    }
+
+    private Task findTask(Long organizationId, Long taskId) {
+        return tasks.findByIdAndOrganizationId(taskId, organizationId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Not found."));
+    }
+
+    private Organization lock(Long organizationId) {
         return organizations.lockById(organizationId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Not found."));
     }
 
-    /** One pass over the queue, in order, for one task. Returns who got it, or null. */
-    private Employee tryAssign(Task task, Organization org) {
-        List<WorkQueue> ordered = workQueue.findByOrganizationIdOrderByPositionAsc(org.getId());
-        for (WorkQueue place : ordered) {
-            Employee candidate = employees.findById(place.getEmployeeId()).orElse(null);
-            if (candidate == null) {
-                continue;
-            }
-            if (candidate.getAvailability() != Availability.AVAILABLE || candidate.getWorkState() != WorkState.FREE) {
-                continue;
-            }
-            if (!ageFits(candidate, task.getWorkType(), org.getAgeThreshold())) {
-                continue;
-            }
-
-            candidate.setWorkState(WorkState.BUSY);
-            employees.save(candidate);
-
-            task.setStatus(TaskStatus.IN_PROGRESS);
-            tasks.save(task);
-
-            Allocation allocation = new Allocation();
-            allocation.setOrganizationId(org.getId());
-            allocation.setTaskId(task.getId());
-            allocation.setEmployeeId(candidate.getId());
-            allocation.setAllocatedAt(Instant.now());
-            allocations.save(allocation);
-
-            return candidate;
-        }
-        return null; // nobody free and suitable right now: task stays PENDING
-    }
-
-    private boolean ageFits(Employee employee, WorkType workType, int ageThreshold) {
-        int age = Period.between(employee.getDateOfBirth(), LocalDate.now()).getYears();
-        return workType == WorkType.HEAVY ? age <= ageThreshold : age > ageThreshold;
+    private boolean canDo(Employee employee, WorkType workType) {
+        return workType == WorkType.HEAVY ? employee.isCanHeavy() : employee.isCanLight();
     }
 }

@@ -21,6 +21,8 @@ public class Employee {
     private Long organizationId;
     private Long accountId;
     private String fullName;
+    private boolean canHeavy;
+    private boolean canLight;
     private LocalDate dateOfBirth;
 
     @Enumerated(EnumType.STRING)

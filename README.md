@@ -102,3 +102,18 @@ further migrations V102 or higher.
 ## Settings (environment variables)
 DB_URL, DB_USER, DB_PASSWORD, JWT_SECRET (32+ characters), SUPER_ADMIN_EMAIL, SUPER_ADMIN_PASSWORD.
 The dev profile has safe local defaults except for the super admin.
+
+## Faculty, accept/reject and reports
+
+| Who | Call |
+|---|---|
+| Admin | `POST/GET /api/admin/faculty`, `PUT/DELETE /api/admin/faculty/{id}`, `PUT .../{id}/activate`, `PUT .../{id}/password` |
+| Admin | `POST /api/admin/employees` with `canHeavy`, `canLight` |
+| Admin | `POST /api/admin/tasks` with `title, description, facultyId, startAt, dueAt, workType, employeeId?` |
+| Admin | `PUT /api/admin/tasks/{id}/assign` with `employeeId` |
+| Admin | `GET /api/admin/reports/tasks.xlsx` (`employeeId, facultyId, from, to, dateField, outcome`) |
+| Super admin | `GET /api/super/reports/tasks.xlsx?organizationId=` plus the same filters |
+| Employee app | `GET /api/user/tasks/current`, `PUT /api/user/tasks/{id}/accept`, `/reject` (`{"reason": "..."}`), `/complete` |
+| Faculty app | `GET /api/faculty/tasks` |
+
+Task status: `PENDING` (no one) → `ASSIGNED` (waiting for an answer) → `IN_PROGRESS` (accepted) → `COMPLETED`.

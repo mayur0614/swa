@@ -12,5 +12,7 @@ public record EmployeeCreateRequest(
         @NotBlank(message = "email is required") @Email(message = "must be a valid email") String email,
         @NotBlank(message = "temporary password is required")
         @Size(min = 8, max = 100, message = "must be at least 8 characters") String temporaryPassword,
-        @NotNull(message = "date of birth is required") @Past(message = "must be in the past") LocalDate dateOfBirth) {
+        @NotNull(message = "date of birth is required") @Past(message = "must be in the past") LocalDate dateOfBirth,
+        @NotNull(message = "canHeavy is required") Boolean canHeavy,
+        @NotNull(message = "canLight is required") Boolean canLight) {
 }

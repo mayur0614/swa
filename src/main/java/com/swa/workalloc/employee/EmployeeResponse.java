@@ -9,5 +9,7 @@ public record EmployeeResponse(
         Availability availability,
         WorkState workState,
         Long queuePlace,
-        boolean active) {
+        boolean active,
+        boolean canHeavy,
+        boolean canLight) {
 }

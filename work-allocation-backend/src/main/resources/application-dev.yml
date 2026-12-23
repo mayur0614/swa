@@ -1,8 +1,0 @@
-# Local laptop only. Never use these values on AWS.
-spring:
-  flyway:
-    locations: classpath:db/migration,classpath:db/dev
-
-app:
-  jwt:
-    secret: dev-only-secret-change-me-dev-only-secret-change-me

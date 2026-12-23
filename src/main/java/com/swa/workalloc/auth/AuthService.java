@@ -23,14 +23,17 @@ public class AuthService {
     private final LoginAccountRepository accounts;
     private final OrganizationRepository organizations;
     private final EmployeeRepository employees;
+    private final com.swa.workalloc.faculty.FacultyRepository faculty;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
 
     public AuthService(LoginAccountRepository accounts, OrganizationRepository organizations,
-                       EmployeeRepository employees, PasswordEncoder passwordEncoder, JwtService jwtService) {
+                       EmployeeRepository employees, com.swa.workalloc.faculty.FacultyRepository faculty,
+                       PasswordEncoder passwordEncoder, JwtService jwtService) {
         this.accounts = accounts;
         this.organizations = organizations;
         this.employees = employees;
+        this.faculty = faculty;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
     }
@@ -76,6 +79,9 @@ public class AuthService {
             return employees.findByAccountId(account.getId())
                     .map(e -> e.getFullName())
                     .orElse(account.getEmail());
+        }
+        if (account.getRole() == Role.FACULTY) {
+            return faculty.findByAccountId(account.getId()).map(f -> f.getFullName()).orElse(account.getEmail());
         }
         return account.getEmail(); // admins and super admins have no employee record
     }

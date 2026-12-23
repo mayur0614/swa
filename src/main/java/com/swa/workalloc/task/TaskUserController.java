@@ -27,6 +27,20 @@ public class TaskUserController {
         return taskUserService.current(user.organizationId(), user.userId());
     }
 
+    @PutMapping("/{id}/accept")
+    public TaskResponse accept(@PathVariable Long id) {
+        CurrentUser user = CurrentUser.get();
+        return taskUserService.accept(user.organizationId(), user.userId(), id);
+    }
+
+    @PutMapping("/{id}/reject")
+    public TaskResponse reject(@PathVariable Long id,
+                               @jakarta.validation.Valid
+                               @org.springframework.web.bind.annotation.RequestBody TaskRejectRequest request) {
+        CurrentUser user = CurrentUser.get();
+        return taskUserService.reject(user.organizationId(), user.userId(), id, request.reason());
+    }
+
     @PutMapping("/{id}/complete")
     @Operation(summary = "Mark own task completed")
     public TaskResponse complete(@PathVariable Long id) {

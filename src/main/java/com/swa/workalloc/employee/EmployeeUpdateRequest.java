@@ -8,5 +8,7 @@ import java.time.LocalDate;
 
 public record EmployeeUpdateRequest(
         @NotBlank(message = "full name is required") @Size(max = 100) String fullName,
-        @NotNull(message = "date of birth is required") @Past(message = "must be in the past") LocalDate dateOfBirth) {
+        @NotNull(message = "date of birth is required") @Past(message = "must be in the past") LocalDate dateOfBirth,
+        Boolean canHeavy, // leave out to keep the current value
+        Boolean canLight) {
 }

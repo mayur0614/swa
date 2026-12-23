@@ -61,11 +61,12 @@ public class HistoryService {
     @Transactional(readOnly = true)
     public DashboardResponse dashboard(Long organizationId) {
         long pending = tasks.countByOrganizationIdAndStatus(organizationId, TaskStatus.PENDING);
+        long awaiting = tasks.countByOrganizationIdAndStatus(organizationId, TaskStatus.ASSIGNED);
         long inProgress = tasks.countByOrganizationIdAndStatus(organizationId, TaskStatus.IN_PROGRESS);
         long completed = tasks.countByOrganizationIdAndStatus(organizationId, TaskStatus.COMPLETED);
         long free = workQueue.countFree(organizationId);
         long onLeave = workQueue.countOnLeave(organizationId);
-        return new DashboardResponse(pending, inProgress, completed, free, onLeave);
+        return new DashboardResponse(pending, awaiting, inProgress, completed, free, onLeave);
     }
 
     private AllocationResponse toResponse(Allocation a) {
@@ -80,6 +81,9 @@ public class HistoryService {
                 a.getEmployeeId(),
                 employee != null ? employee.getFullName() : null,
                 a.getAllocatedAt(),
-                a.getCompletedAt());
+                a.getCompletedAt(),
+                a.getAcceptedAt(),
+                a.getRejectedAt(),
+                a.getRejectReason());
     }
 }

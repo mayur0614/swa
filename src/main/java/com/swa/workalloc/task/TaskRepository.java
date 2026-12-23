@@ -15,5 +15,6 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
     /** Oldest first - the allocation engine always tries the longest-waiting task first. */
     List<Task> findByOrganizationIdAndStatusOrderByIdAsc(Long organizationId, TaskStatus status);
 
+    List<Task> findByOrganizationIdAndFacultyIdOrderByIdDesc(Long organizationId, Long facultyId);
     long countByOrganizationIdAndStatus(Long organizationId, TaskStatus status);
 }

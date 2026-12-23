@@ -43,6 +43,9 @@ public class Allocation {
 
     private Instant allocatedAt;
     private Instant completedAt;
+    private Instant acceptedAt;
+    private Instant rejectedAt;
+    private String rejectReason;
 
     // Read-only mirror of the same task_id column as the plain field above - Hibernate
     // requires the explicit @Column names above to match these @JoinColumn names exactly,

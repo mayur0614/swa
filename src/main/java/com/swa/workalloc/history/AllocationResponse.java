@@ -13,5 +13,8 @@ public record AllocationResponse(
         Long employeeId,
         String employeeName,
         Instant allocatedAt,
-        Instant completedAt) {
+        Instant completedAt,
+        Instant acceptedAt,
+        Instant rejectedAt,
+        String rejectReason) {
 }

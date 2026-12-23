@@ -1,43 +1,46 @@
 package com.swa.workalloc.task;
 
-import com.swa.workalloc.allocation.Allocation;
-import com.swa.workalloc.allocation.AllocationRepository;
 import com.swa.workalloc.allocation.AllocationService;
 import com.swa.workalloc.common.ApiException;
-import com.swa.workalloc.employee.Employee;
-import com.swa.workalloc.employee.EmployeeRepository;
-import com.swa.workalloc.employee.EmployeeSummary;
+import com.swa.workalloc.faculty.FacultyService;
 import java.util.List;
-import java.util.Map;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** M5 (create/list) and the admin half of M7 (force-complete). */
 @Service
 public class TaskService {
 
     private final TaskRepository tasks;
-    private final AllocationRepository allocations;
-    private final EmployeeRepository employees;
     private final AllocationService allocationService;
+    private final FacultyService facultyService;
+    private final TaskViews views;
 
-    public TaskService(TaskRepository tasks, AllocationRepository allocations, EmployeeRepository employees,
-                        AllocationService allocationService) {
+    public TaskService(TaskRepository tasks, AllocationService allocationService, FacultyService facultyService,
+                       TaskViews views) {
         this.tasks = tasks;
-        this.allocations = allocations;
-        this.employees = employees;
         this.allocationService = allocationService;
+        this.facultyService = facultyService;
+        this.views = views;
     }
 
     @Transactional
     public TaskResponse create(Long organizationId, Long createdBy, TaskCreateRequest request) {
-        var outcome = allocationService.createAndAllocate(
-                organizationId, request.title().trim(), request.workType(), createdBy);
-        EmployeeSummary assignee = outcome.assignedEmployee() == null ? null : toSummary(outcome.assignedEmployee());
-        return toResponse(outcome.task(), assignee);
+        if (!request.dueAt().isAfter(request.startAt())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "dueAt: must be after startAt.");
+        }
+        facultyService.requireActive(organizationId, request.facultyId());
+
+        Task task = new Task();
+        task.setOrganizationId(organizationId);
+        task.setCreatedBy(createdBy);
+        task.setTitle(request.title().trim());
+        task.setDescription(request.description().trim());
+        task.setFacultyId(request.facultyId());
+        task.setStartAt(request.startAt().toInstant());
+        task.setDueAt(request.dueAt().toInstant());
+        task.setWorkType(request.workType());
+        return views.view(allocationService.createAndAllocate(task, request.employeeId()), true);
     }
 
     @Transactional(readOnly = true)
@@ -45,42 +48,16 @@ public class TaskService {
         List<Task> found = statusFilter == null
                 ? tasks.findByOrganizationIdOrderByIdDesc(organizationId)
                 : tasks.findByOrganizationIdAndStatusOrderByIdDesc(organizationId, statusFilter);
-        if (found.isEmpty()) {
-            return List.of();
-        }
+        return views.views(found, true);
+    }
 
-        List<Long> taskIds = found.stream().map(Task::getId).toList();
-        Map<Long, Allocation> allocationByTask = allocations.findByTaskIdIn(taskIds).stream()
-                .collect(Collectors.toMap(Allocation::getTaskId, Function.identity(), (a, b) -> a));
-        Map<Long, Employee> employeeById = employees.findAllById(
-                allocationByTask.values().stream().map(Allocation::getEmployeeId).distinct().toList())
-                .stream().collect(Collectors.toMap(Employee::getId, Function.identity()));
-
-        return found.stream()
-                .map(t -> {
-                    Allocation a = allocationByTask.get(t.getId());
-                    Employee e = a == null ? null : employeeById.get(a.getEmployeeId());
-                    return toResponse(t, e == null ? null : toSummary(e));
-                })
-                .toList();
+    @Transactional
+    public TaskResponse assign(Long organizationId, Long taskId, Long employeeId) {
+        return views.view(allocationService.assignTo(organizationId, taskId, employeeId), true);
     }
 
     @Transactional
     public TaskResponse forceComplete(Long organizationId, Long taskId) {
-        Task task = tasks.findByIdAndOrganizationId(taskId, organizationId)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Not found."));
-        Allocation allocationBefore = allocations.findByTaskId(taskId).orElse(null);
-        Task completed = allocationService.completeTask(task);
-        EmployeeSummary assignee = allocationBefore == null ? null
-                : employees.findById(allocationBefore.getEmployeeId()).map(this::toSummary).orElse(null);
-        return toResponse(completed, assignee);
-    }
-
-    private EmployeeSummary toSummary(Employee e) {
-        return new EmployeeSummary(e.getId(), e.getFullName(), e.getAge());
-    }
-
-    private TaskResponse toResponse(Task t, EmployeeSummary assignee) {
-        return new TaskResponse(t.getId(), t.getTitle(), t.getWorkType(), t.getStatus(), assignee);
+        return views.view(allocationService.complete(organizationId, taskId, null), true);
     }
 }
